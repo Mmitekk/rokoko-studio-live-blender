@@ -4,6 +4,7 @@ import json
 import pathlib
 
 from . import retargeting
+from . import fcurves_compat
 from .auto_detect_lists.bones import bone_list, ignore_rokoko_retargeting_bones
 from .auto_detect_lists.shapes import shape_list
 from .custom_schemes_manager import load_custom_lists_from_file
@@ -295,7 +296,7 @@ def detect_retarget_bones() -> {str: (str, str)}:
     armature_target = retargeting.get_target_armature()
 
     # Get all source bones from the animation and add them to bone_list_animated
-    for fc in armature_source.animation_data.action.fcurves:
+    for fc in fcurves_compat.iter_action_fcurves(armature_source.animation_data.action):
         bone_name = fc.data_path.split('"')
         if len(bone_name) == 3 and bone_name[1] not in bone_list_animated:
             bone_list_animated.append(bone_name[1])

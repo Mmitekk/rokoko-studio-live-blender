@@ -6,6 +6,7 @@ import os
 
 from . import detector
 from ..core import utils
+from ..core import fcurves_compat
 from ..core.retargeting import get_source_armature, get_target_armature
 from ..core import detection_manager as detector
 from ..core import custom_schemes_manager
@@ -175,12 +176,12 @@ class PrepareForUE5(bpy.types.Operator):
         # After applying transforms these would conflict with the baked bone data
         if armature.animation_data and armature.animation_data.action:
             fcurves_to_remove = []
-            for fcurve in armature.animation_data.action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(armature.animation_data.action):
                 if fcurve.data_path in ('location', 'rotation_euler', 'rotation_quaternion',
                                         'rotation_axis_angle', 'scale'):
                     fcurves_to_remove.append(fcurve)
             for fcurve in fcurves_to_remove:
-                armature.animation_data.action.fcurves.remove(fcurve)
+                fcurves_compat.remove_fcurve(armature.animation_data.action, fcurve)
             if fcurves_to_remove:
                 changes.append(f'{len(fcurves_to_remove)} object fcurves removed')
 
@@ -323,12 +324,12 @@ class ExportFBXForUE5(bpy.types.Operator):
         # the FBX exporter from including unnecessary armature-level animation.
         if armature_copy.animation_data and armature_copy.animation_data.action:
             fcurves_to_remove = []
-            for fcurve in armature_copy.animation_data.action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(armature_copy.animation_data.action):
                 if fcurve.data_path in ('location', 'rotation_euler', 'rotation_quaternion',
                                         'rotation_axis_angle', 'scale'):
                     fcurves_to_remove.append(fcurve)
             for fcurve in fcurves_to_remove:
-                armature_copy.animation_data.action.fcurves.remove(fcurve)
+                fcurves_compat.remove_fcurve(armature_copy.animation_data.action, fcurve)
             if fcurves_to_remove:
                 print(f'RSL Export: Removed {len(fcurves_to_remove)} object-level fcurves')
 
@@ -493,7 +494,7 @@ class ExportFBXForUE5(bpy.types.Operator):
 
         # Collect the 3 location fcurves
         loc_fcurves = [None, None, None]
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == data_path:
                 if 0 <= fcurve.array_index <= 2:
                     loc_fcurves[fcurve.array_index] = fcurve
@@ -553,12 +554,12 @@ class ExportFBXForUE5(bpy.types.Operator):
         # Remove old fcurves
         for fc in loc_fcurves:
             if fc:
-                action.fcurves.remove(fc)
+                fcurves_compat.remove_fcurve(action, fc)
 
         # Create new fcurves with corrected values
         new_fcurves = {}
         for axis in range(3):
-            fc = action.fcurves.new(data_path=data_path, index=axis)
+            fc = fcurves_compat.new_fcurve(action, data_path=data_path, index=axis)
             new_fcurves[axis] = fc
 
         # Populate with transformed values
@@ -623,7 +624,7 @@ class ExportFBXForUE5(bpy.types.Operator):
 
         # Read the bone's corrected location keyframes
         bone_loc_fcurves = [None, None, None]
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == bone_data_path:
                 if 0 <= fcurve.array_index <= 2:
                     bone_loc_fcurves[fcurve.array_index] = fcurve
@@ -691,11 +692,11 @@ class ExportFBXForUE5(bpy.types.Operator):
         # Remove old bone location fcurves and create new ones with constant ref value
         for fc in bone_loc_fcurves:
             if fc:
-                action.fcurves.remove(fc)
+                fcurves_compat.remove_fcurve(action, fc)
 
         # Create new bone location fcurves with the reference value (constant)
         for axis in range(3):
-            fc = action.fcurves.new(data_path=bone_data_path, index=axis)
+            fc = fcurves_compat.new_fcurve(action, data_path=bone_data_path, index=axis)
             for frame in sorted_frames:
                 fc.keyframe_points.insert(frame, ref_loc[axis])
             fc.update()
@@ -704,7 +705,7 @@ class ExportFBXForUE5(bpy.types.Operator):
 
         # Verify the transfer
         arm_loc_fcurves = []
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == 'location':
                 arm_loc_fcurves.append(fcurve)
 
@@ -784,7 +785,7 @@ class ApplyTPoseReference(bpy.types.Operator):
         # 3. Remove old rotation keyframes at the target frame from the source action
         act = armature_source.animation_data.action if armature_source.animation_data else None
         if act:
-            for fc in act.fcurves:
+            for fc in fcurves_compat.iter_action_fcurves(act):
                 if "rotation_euler" in fc.data_path or "rotation_quaternion" in fc.data_path:
                     pts = fc.keyframe_points
                     for i in range(len(pts) - 1, -1, -1):
@@ -857,7 +858,11 @@ class RetargetAnimation(bpy.types.Operator):
         root_motion_bones = {}  # dict: target_bone_name -> source_bone_name
 
         if root_motion_mode != 'OFF':
-            if root_motion_mode == 'AUTO':
+            if root_motion_mode in ('AUTO', 'BVH_ROOT'):
+                # Both AUTO and BVH_ROOT auto-detect the hip bone pair.
+                # BVH_ROOT differs only at the application stage: it zeroes the
+                # vertical (Z) component of the walking delta so only the
+                # horizontal X/Y movement is written to the target root bone.
                 rm_source, rm_target = self.find_root_motion_bones_auto(
                     armature_source, armature_target, root_bones)
             else:  # CUSTOM
@@ -935,11 +940,11 @@ class RetargetAnimation(bpy.types.Operator):
         # This prevents double-movement during the retargeting process.
         if armature_source.animation_data and armature_source.animation_data.action:
             fcurves_to_remove = []
-            for fcurve in armature_source.animation_data.action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(armature_source.animation_data.action):
                 if fcurve.data_path == 'location':
                     fcurves_to_remove.append(fcurve)
             for fcurve in fcurves_to_remove:
-                armature_source.animation_data.action.fcurves.remove(fcurve)
+                fcurves_compat.remove_fcurve(armature_source.animation_data.action, fcurve)
 
         # ============================================================
         # COMPILE ROOT MOTION — AFTER transfer_armature_location_to_hip
@@ -1123,11 +1128,15 @@ class RetargetAnimation(bpy.types.Operator):
 
         # --- Root Motion: Apply compiled walking delta to ROOT bone ---
         if root_motion_bones and compiled_root_motion:
+            # BVH→Root mode: zero the vertical (Z) component so only horizontal
+            # X/Y movement reaches the root bone (matches Unreal "lock root Z").
+            zero_vertical = (root_motion_mode == 'BVH_ROOT')
             self.apply_precompiled_root_motion(
                 armature_target, root_motion_bones, root_bones,
                 compiled_root_motion,
                 context.scene.rsl_retargeting_root_motion_keep_offset,
-                root_motion_rest_offsets)
+                root_motion_rest_offsets,
+                zero_vertical=zero_vertical)
 
         # Delete the duplicate helper armature
         bpy.ops.object.select_all(action='DESELECT')
@@ -1249,7 +1258,7 @@ class RetargetAnimation(bpy.types.Operator):
         # Strategy 3: Look for animated location data on bones in the source action
         bone_location_counts = {}
         if armature_source.animation_data and armature_source.animation_data.action:
-            for fcurve in armature_source.animation_data.action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(armature_source.animation_data.action):
                 if 'location' in fcurve.data_path:
                     bone_name = fcurve.data_path.split('"')
                     if len(bone_name) == 3:
@@ -1293,7 +1302,7 @@ class RetargetAnimation(bpy.types.Operator):
 
         # Check if the armature OBJECT has location keyframes (data_path == 'location')
         obj_location_fcurves = []
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == 'location':
                 obj_location_fcurves.append(fcurve)
 
@@ -1486,7 +1495,7 @@ class RetargetAnimation(bpy.types.Operator):
         # --- Step 1: Read source hip bone location fcurves ---
         hip_loc_path = f'pose.bones["{rm_source}"].location'
         hip_loc_fcurves = [None, None, None]
-        for fcurve in source_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(source_action):
             if fcurve.data_path == hip_loc_path and 0 <= fcurve.array_index <= 2:
                 hip_loc_fcurves[fcurve.array_index] = fcurve
 
@@ -1529,7 +1538,7 @@ class RetargetAnimation(bpy.types.Operator):
 
         # Also check for armature rotation animation fcurves
         arm_rot_fcurves = {}
-        for fcurve in source_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(source_action):
             if fcurve.data_path in ('rotation_euler', 'rotation_quaternion'):
                 arm_rot_fcurves[fcurve.data_path + str(fcurve.array_index)] = fcurve
 
@@ -1637,7 +1646,7 @@ class RetargetAnimation(bpy.types.Operator):
         # Get frame range from the source action
         frame_start = None
         frame_end = None
-        for fcurve in source_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(source_action):
             for kp in fcurve.keyframe_points:
                 f = kp.co.x
                 if frame_start is None or f < frame_start:
@@ -1700,7 +1709,8 @@ class RetargetAnimation(bpy.types.Operator):
         return delta_per_frame
 
     def apply_precompiled_root_motion(self, armature_target, root_motion_bones, root_bones,
-                                       precompiled_delta, keep_offset, root_motion_rest_offsets):
+                                       precompiled_delta, keep_offset, root_motion_rest_offsets,
+                                       zero_vertical=False):
         """
         Apply precompiled root motion delta to the parentless ROOT bone.
 
@@ -1714,10 +1724,29 @@ class RetargetAnimation(bpy.types.Operator):
           So: channel_location = R_rest_inv @ delta_world
 
         We also zero out the HIPS location to prevent double-movement.
+
+        If ``zero_vertical`` is True (BVH→Root mode), the vertical (Z) component
+        of every frame's delta is forced to the first frame's Z value, so only
+        the horizontal X/Y movement is transferred. This automates the Unreal
+        workflow of locking the root bone to Z=0 against the skeletal mesh.
         """
         if not armature_target.animation_data or not armature_target.animation_data.action:
             print('RSL Root Motion Apply: No animation data on target armature')
             return
+
+        # BVH→Root: flatten the vertical component of the walking delta so the
+        # root bone stays at a constant height (only horizontal X/Y motion).
+        # Done here, in world space, before any channel-space conversion so the
+        # flattening is exact and independent of the target bone's rest rotation.
+        if zero_vertical and precompiled_delta:
+            ref_frames = sorted(precompiled_delta.keys())
+            ref_z = precompiled_delta[ref_frames[0]].z
+            for frame in ref_frames:
+                delta = precompiled_delta[frame].copy()
+                delta.z = ref_z
+                precompiled_delta[frame] = delta
+            print(f'RSL Root Motion Apply: BVH→Root — vertical (Z) zeroed, '
+                  f'only horizontal X/Y motion kept ({len(ref_frames)} frames)')
 
         target_action = armature_target.animation_data.action
 
@@ -1789,18 +1818,18 @@ class RetargetAnimation(bpy.types.Operator):
 
         # Clean up: remove HIPS location fcurves that are all zeros
         fcurves_to_check = []
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             if fcurve.data_path == f'pose.bones["{hips_bone_name}"].location':
                 fcurves_to_check.append(fcurve)
 
         for fcurve in fcurves_to_check:
             all_zero = all(abs(kp.co.y) < 0.0001 for kp in fcurve.keyframe_points)
             if all_zero:
-                target_action.fcurves.remove(fcurve)
+                fcurves_compat.remove_fcurve(target_action, fcurve)
 
         # Verify ROOT has location animation
         root_loc_fcurves = []
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             if fcurve.data_path == f'pose.bones["{root_bone_name}"].location':
                 root_loc_fcurves.append(fcurve)
 
@@ -1858,12 +1887,12 @@ class RetargetAnimation(bpy.types.Operator):
         bone_name = root_bone.name
         bone_data_path = f'pose.bones["{bone_name}"].location'
         fcurves_to_remove = []
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             if fcurve.data_path == bone_data_path:
                 fcurves_to_remove.append((fcurve, fcurve.array_index))
 
         for fc, idx in fcurves_to_remove:
-            target_action.fcurves.remove(fc)
+            fcurves_compat.remove_fcurve(target_action, fc)
             print(f'RSL Root Motion Single: Removed old location fcurve (index {idx})')
 
         # Step 2: Convert world-space delta to bone channel space
@@ -1906,7 +1935,7 @@ class RetargetAnimation(bpy.types.Operator):
 
         # Step 5: Verify and report
         root_loc_fcurves = []
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             if fcurve.data_path == bone_data_path:
                 root_loc_fcurves.append(fcurve)
 
@@ -2017,7 +2046,7 @@ class RetargetAnimation(bpy.types.Operator):
 
         # --- Get frame range from the target action ---
         all_frames = set()
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             for kp in fcurve.keyframe_points:
                 all_frames.add(int(round(kp.co.x)))
         all_frames = sorted(all_frames)
@@ -2038,7 +2067,7 @@ class RetargetAnimation(bpy.types.Operator):
         print('RSL Root Motion: PASS 1 - Reading TARGET HIPS location fcurves...')
         hips_loc_fcurves = [None, None, None]
         hips_data_path = f'pose.bones["{hips_bone_name}"].location'
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             if fcurve.data_path == hips_data_path and 0 <= fcurve.array_index <= 2:
                 hips_loc_fcurves[fcurve.array_index] = fcurve
 
@@ -2067,7 +2096,7 @@ class RetargetAnimation(bpy.types.Operator):
 
             root_rot_fcurves = {}
             root_loc_fcurves = [None, None, None]
-            for fcurve in target_action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(target_action):
                 if fcurve.data_path == root_rot_data_path:
                     root_rot_fcurves[fcurve.array_index] = fcurve
                 if fcurve.data_path == f'pose.bones["{root_bone_name}"].location' and 0 <= fcurve.array_index <= 2:
@@ -2160,13 +2189,13 @@ class RetargetAnimation(bpy.types.Operator):
                 # Read source hip bone location fcurves
                 src_hip_path = f'pose.bones["{rm_source}"].location'
                 src_hip_loc_fcurves = [None, None, None]
-                for fcurve in source_action.fcurves:
+                for fcurve in fcurves_compat.iter_action_fcurves(source_action):
                     if fcurve.data_path == src_hip_path and 0 <= fcurve.array_index <= 2:
                         src_hip_loc_fcurves[fcurve.array_index] = fcurve
 
                 # Also read armature object location fcurves (for BVH imports)
                 src_arm_loc_fcurves = [None, None, None]
-                for fcurve in source_action.fcurves:
+                for fcurve in fcurves_compat.iter_action_fcurves(source_action):
                     if fcurve.data_path == 'location' and 0 <= fcurve.array_index <= 2:
                         src_arm_loc_fcurves[fcurve.array_index] = fcurve
 
@@ -2214,7 +2243,7 @@ class RetargetAnimation(bpy.types.Operator):
 
                         # Also read armature rotation fcurves
                         arm_rot_fcurves = {}
-                        for fcurve in source_action.fcurves:
+                        for fcurve in fcurves_compat.iter_action_fcurves(source_action):
                             if fcurve.data_path in ('rotation_euler', 'rotation_quaternion'):
                                 arm_rot_fcurves[fcurve.data_path + str(fcurve.array_index)] = fcurve
 
@@ -2313,18 +2342,18 @@ class RetargetAnimation(bpy.types.Operator):
 
         # Clean up: remove HIPS location fcurves that are all zeros
         fcurves_to_check = []
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             if fcurve.data_path == f'pose.bones["{hips_bone_name}"].location':
                 fcurves_to_check.append(fcurve)
 
         for fcurve in fcurves_to_check:
             all_zero = all(abs(kp.co.y) < 0.0001 for kp in fcurve.keyframe_points)
             if all_zero:
-                target_action.fcurves.remove(fcurve)
+                fcurves_compat.remove_fcurve(target_action, fcurve)
 
         # Verify ROOT has location animation
         root_loc_fcurves = []
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             if fcurve.data_path == f'pose.bones["{root_bone_name}"].location':
                 root_loc_fcurves.append(fcurve)
 
@@ -2416,13 +2445,13 @@ class RetargetAnimation(bpy.types.Operator):
         # --- Step 1: Read source hip bone location keyframes ---
         source_hip_path = f'pose.bones["{rm_source}"].location'
         hip_loc_fcurves = [None, None, None]
-        for fcurve in source_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(source_action):
             if fcurve.data_path == source_hip_path and 0 <= fcurve.array_index <= 2:
                 hip_loc_fcurves[fcurve.array_index] = fcurve
 
         # Also check for armature-level location (BVH imports)
         arm_loc_fcurves = [None, None, None]
-        for fcurve in source_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(source_action):
             if fcurve.data_path == 'location' and 0 <= fcurve.array_index <= 2:
                 arm_loc_fcurves[fcurve.array_index] = fcurve
 
@@ -2477,19 +2506,19 @@ class RetargetAnimation(bpy.types.Operator):
         # Also read source hip ROTATION keyframes (needed for world position computation)
         source_hip_rot_path = f'pose.bones["{rm_source}"].rotation_quaternion'
         hip_rot_fcurves = {}
-        for fcurve in source_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(source_action):
             if fcurve.data_path == source_hip_rot_path:
                 hip_rot_fcurves[fcurve.array_index] = fcurve
 
         if not hip_rot_fcurves:
             source_hip_rot_path = f'pose.bones["{rm_source}"].rotation_euler'
-            for fcurve in source_action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(source_action):
                 if fcurve.data_path == source_hip_rot_path:
                     hip_rot_fcurves[fcurve.array_index] = fcurve
 
         # Also read the armature's rotation keyframes (if any remain)
         arm_rot_fcurves = {}
-        for fcurve in source_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(source_action):
             if fcurve.data_path in ('rotation_euler', 'rotation_quaternion'):
                 arm_rot_fcurves[fcurve.data_path + str(fcurve.array_index)] = fcurve
 
@@ -2606,7 +2635,7 @@ class RetargetAnimation(bpy.types.Operator):
 
         # --- Step 7: Verify ---
         root_loc_fcurves = []
-        for fcurve in target_action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(target_action):
             if fcurve.data_path == f'pose.bones["{root_bone_name}"].location':
                 root_loc_fcurves.append(fcurve)
 
@@ -2680,7 +2709,7 @@ class RetargetAnimation(bpy.types.Operator):
 
         # Apply offset to the ROOT bone's location fcurves
         root_data_path = f'pose.bones["{root_bone_name}"].location'
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path != root_data_path:
                 continue
 
@@ -2707,7 +2736,7 @@ class RetargetAnimation(bpy.types.Operator):
             # Look for location fcurves for this bone
             bone_path = f'pose.bones["{rm_target}"].location'
             found_fcurves = []
-            for fcurve in action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(action):
                 if fcurve.data_path == bone_path:
                     found_fcurves.append(fcurve)
 
@@ -2971,18 +3000,18 @@ class RetargetAnimation(bpy.types.Operator):
         # Remove HIPS location fcurves that are all zeros
         if hips_bone:
             fcurves_to_check = []
-            for fcurve in action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(action):
                 if fcurve.data_path == f'pose.bones["{hips_bone_name}"].location':
                     fcurves_to_check.append(fcurve)
 
             for fcurve in fcurves_to_check:
                 all_zero = all(abs(kp.co.y) < 0.0001 for kp in fcurve.keyframe_points)
                 if all_zero:
-                    action.fcurves.remove(fcurve)
+                    fcurves_compat.remove_fcurve(action, fcurve)
 
         # Verify ROOT location
         root_loc_fcurves = []
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == f'pose.bones["{root_bone_name}"].location':
                 root_loc_fcurves.append(fcurve)
 
@@ -3014,12 +3043,12 @@ class RetargetAnimation(bpy.types.Operator):
     def zero_bone_location(self, action, armature, bone_name):
         """Remove all location keyframes for a bone (set to zero/remove)."""
         fcurves_to_remove = []
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == f'pose.bones["{bone_name}"].location':
                 fcurves_to_remove.append(fcurve)
 
         for fcurve in fcurves_to_remove:
-            action.fcurves.remove(fcurve)
+            fcurves_compat.remove_fcurve(action, fcurve)
 
         # Also clear the pose bone's current location
         bone = armature.pose.bones.get(bone_name)
@@ -3065,7 +3094,7 @@ class RetargetAnimation(bpy.types.Operator):
         # Read HIPS location keyframes from the action fcurves
         hips_data_path = f'pose.bones["{hips_bone_name}"].location'
         hips_loc_fcurves = [None, None, None]
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == hips_data_path and 0 <= fcurve.array_index <= 2:
                 hips_loc_fcurves[fcurve.array_index] = fcurve
 
@@ -3126,14 +3155,14 @@ class RetargetAnimation(bpy.types.Operator):
 
         # Read ROOT rotation keyframes
         root_rot_fcurves = {}
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == root_rot_data_path:
                 root_rot_fcurves[fcurve.array_index] = fcurve
 
         # Also read ROOT location keyframes (if any, from baking)
         root_loc_data_path = f'pose.bones["{root_bone_name}"].location'
         root_loc_fcurves = [None, None, None]
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == root_loc_data_path and 0 <= fcurve.array_index <= 2:
                 root_loc_fcurves[fcurve.array_index] = fcurve
 
@@ -3247,18 +3276,18 @@ class RetargetAnimation(bpy.types.Operator):
 
         # Remove HIPS location fcurves that are all zeros
         fcurves_to_check = []
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == f'pose.bones["{hips_bone_name}"].location':
                 fcurves_to_check.append(fcurve)
 
         for fcurve in fcurves_to_check:
             all_zero = all(abs(kp.co.y) < 0.0001 for kp in fcurve.keyframe_points)
             if all_zero:
-                action.fcurves.remove(fcurve)
+                fcurves_compat.remove_fcurve(action, fcurve)
 
         # Verify ROOT location
         root_loc_fcurves_new = []
-        for fcurve in action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action):
             if fcurve.data_path == f'pose.bones["{root_bone_name}"].location':
                 root_loc_fcurves_new.append(fcurve)
 
@@ -3311,7 +3340,7 @@ class RetargetAnimation(bpy.types.Operator):
 
             # Find all frames in the source animation
             frame_set = set()
-            for fcurve in source_action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(source_action):
                 for kp in fcurve.keyframe_points:
                     frame_set.add(int(round(kp.co.x)))
 
@@ -3380,11 +3409,11 @@ class RetargetAnimation(bpy.types.Operator):
         """
         deletable_fcurves = ['rotation_euler', 'rotation_quaternion', 'scale', 'location']
         fcurves_to_remove = []
-        for fcurve in armature_source.animation_data.action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(armature_source.animation_data.action):
             if fcurve.data_path in deletable_fcurves:
                 fcurves_to_remove.append(fcurve)
         for fcurve in fcurves_to_remove:
-            armature_source.animation_data.action.fcurves.remove(fcurve)
+            fcurves_compat.remove_fcurve(armature_source.animation_data.action, fcurve)
 
     def get_and_reset_pose_rotations(self, armature):
         bpy.ops.object.select_all(action='DESELECT')
@@ -3459,7 +3488,7 @@ class RetargetAnimation(bpy.types.Operator):
     def read_anim_start_end(self, armature):
         frame_start = None
         frame_end = None
-        for fcurve in armature.animation_data.action.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(armature.animation_data.action):
             for key in fcurve.keyframe_points:
                 keyframe = key.co.x
                 if frame_start is None:
@@ -3557,7 +3586,7 @@ class RetargetAnimation(bpy.types.Operator):
 
         key_counts = {}
         for action in actions_all:
-            for fcurve in action.fcurves:
+            for fcurve in fcurves_compat.iter_action_fcurves(action):
                 key = fcurve.data_path + str(fcurve.array_index)
                 if not key_counts.get(key):
                     key_counts[key] = 0
@@ -3568,7 +3597,7 @@ class RetargetAnimation(bpy.types.Operator):
         armature_target.animation_data_create().action = action_final
 
         print_i = 0
-        for fcurve in actions_all[0].fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(actions_all[0]):
             if fcurve.data_path.endswith('scale'):
                 continue
             if fcurve.data_path.endswith('location'):
@@ -3581,13 +3610,23 @@ class RetargetAnimation(bpy.types.Operator):
                 else:
                     print(f'RSL bake: Preserving location for bone "{bone_name[1]}" (in root_bones list)')
 
-            curve_final = action_final.fcurves.new(data_path=fcurve.data_path, index=fcurve.array_index, action_group=fcurve.group.name)
+            # action_group / fcurve.group were removed in the layered Action API
+            # (Blender 5.0+). Read the group name defensively so this works on
+            # both legacy and layered APIs.
+            group_name = None
+            if hasattr(fcurve, 'group') and fcurve.group is not None:
+                group_name = fcurve.group.name
+
+            curve_final = fcurves_compat.new_fcurve(
+                action_final, data_path=fcurve.data_path,
+                index=fcurve.array_index, action_group=group_name)
             keyframe_points = curve_final.keyframe_points
             keyframe_points.add(key_counts[fcurve.data_path + str(fcurve.array_index)])
 
             index = 0
             for action in actions_all:
-                fcruve_to_add = action.fcurves.find(data_path=fcurve.data_path, index=fcurve.array_index)
+                fcruve_to_add = fcurves_compat.find_fcurve(
+                    action, data_path=fcurve.data_path, index=fcurve.array_index)
 
                 for kp in fcruve_to_add.keyframe_points:
                     keyframe_points[index].co.x = kp.co.x
@@ -3597,7 +3636,7 @@ class RetargetAnimation(bpy.types.Operator):
 
             print_i += 1
 
-        for fcurve in action_final.fcurves:
+        for fcurve in fcurves_compat.iter_action_fcurves(action_final):
             if len(fcurve.keyframe_points) <= 2:
                 continue
 
