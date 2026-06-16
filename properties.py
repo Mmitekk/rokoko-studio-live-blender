@@ -105,11 +105,17 @@ def register():
         description='Select how root motion should be handled during retargeting.'
                     '\nOff: No root motion transfer (rotation only).'
                     '\nAuto: Automatically detect the hip bone as root motion carrier.'
-                    '\nCustom: Manually select which bones carry root motion.',
+                    '\nCustom: Manually select which bones carry root motion.'
+                    '\nBVH→Root: Create root motion on the target root bone (e.g. mixamorig:Hips) '
+                    'from a BVH animation. Vertical (Z) is zeroed so only horizontal X/Y movement '
+                    'is kept, matching the "lock root to Z=0" workflow used in Unreal.',
         items=[
             ("OFF", "Off", "Don't transfer root motion, only rotations."),
             ("AUTO", "Auto", "Automatically detect the hip/root bone for root motion."),
-            ("CUSTOM", "Custom", "Manually select source and target bones for root motion.")
+            ("CUSTOM", "Custom", "Manually select source and target bones for root motion."),
+            ("BVH_ROOT", "BVH→Root", "Create root motion on the target root bone from the BVH "
+                                  "armature/bone location. Vertical Z is zeroed (horizontal "
+                                  "X/Y only) — automates the Unreal 'lock root Z' step.")
         ],
         default='AUTO'
     )

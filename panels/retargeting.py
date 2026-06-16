@@ -100,6 +100,11 @@ class RetargetingPanel(ToolPanel, bpy.types.Panel):
             row.prop(context.scene, 'rsl_retargeting_root_motion_keep_offset')
             row = layout.row(align=True)
             row.label(text='  (Auto-detecting hip bone)', icon='INFO')
+        elif root_motion_mode == 'BVH_ROOT':
+            row = layout.row(align=True)
+            row.prop(context.scene, 'rsl_retargeting_root_motion_keep_offset')
+            row = layout.row(align=True)
+            row.label(text='  Root on Hips, Z zeroed (X/Y only)', icon='INFO')
 
         layout.separator()
 

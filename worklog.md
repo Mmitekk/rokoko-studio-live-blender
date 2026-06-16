@@ -43,3 +43,52 @@ Stage Summary:
 - Root motion pipeline redesigned with direct fcurve reading as primary method
 - Version bumped to 2.4.1
 - All changes pushed to GitHub master branch
+---
+Task ID: 1
+Agent: Main Agent
+Task: Blender 5.1.1 compatibility (legacy Action API removal) + BVH root motion mode
+
+Work Log:
+- Root cause of the 5.1.1 crash found: Blender 5.0 removed the legacy Action API
+  (action.fcurves, action.groups, action.id_root). Fcurves now live in the layered
+  structure action.layers[].strips[].channelbag(slot).fcurves. The traceback
+  "'Action' object has no attribute 'fcurves'" came from detection_manager.py
+  detect_retarget_bones(), but the same pattern was used in ~60 places.
+
+- TASK 1 — Blender 5.1.1 compatibility (compat-layer approach):
+  * Created core/fcurves_compat.py: version-agnostic helpers
+    (iter_action_fcurves, find_fcurve, new_fcurve, remove_fcurve, fcurves_collection)
+    that use legacy action.fcurves on Blender <5.0 and channelbag.fcurves on >=5.0.
+    Auto-creates layers/strips/slots as needed on the layered API.
+  * Registered fcurves_compat in core/__init__.py (load + reload).
+  * Migrated core/detection_manager.py (the crash site) to iter_action_fcurves.
+  * Migrated core/recorder.py (3 fcurve.new call sites) to new_fcurve.
+  * Migrated operators/retargeting.py — ALL ~50 legacy .fcurves call sites
+    (iterate / .new / .remove / .find) including the complex bake_animation
+    action-merge (handles fcurve.group removal defensively for 5.0+).
+  * fbx_patcher.py left untouched: it only runs on Blender <2.83.17, irrelevant
+    for 5.x.
+  * All files pass py_compile.
+
+- TASK 2 — BVH→Root root motion mode (create root animation from BVH for Mixamo):
+  * Added "BVH_ROOT" enum item to rsl_retargeting_root_motion_mode (properties.py).
+  * operators/retargeting.py dispatch: BVH_ROOT auto-detects the hip bone pair
+    like AUTO, then apply_precompiled_root_motion() received a new zero_vertical
+    flag. When set, the vertical (Z) component of every frame's walking delta is
+    flattened to the first frame's Z BEFORE channel-space conversion — so only
+    horizontal X/Y motion is written to the target root bone (mixamorig:Hips).
+    This automates the manual Unreal "lock root to Z=0 against the skeletal mesh"
+    workflow the user was doing by hand.
+  * panels/retargeting.py: added the BVH_ROOT UI branch (keep_offset + info label).
+  * User decisions implemented: root motion on mixamorig:Hips (parentless root),
+    Z zeroed (horizontal only), delta direction copied as-is (no auto-forward align).
+
+- Version bumped 2.4.2 -> 2.5.0 in __init__.py.
+
+Stage Summary:
+- Plugin now works on both Blender 4.x (legacy API) and 5.0/5.1.1 (layered API)
+  via the fcurves_compat shim. No more 'Action' object has no attribute 'fcurves'.
+- New BVH→Root mode generates a Z-locked root motion track on the Mixamo root bone
+  directly in Blender, removing the manual Unreal repositioning step.
+- Version 2.5.0, all changes on the master branch.
+
