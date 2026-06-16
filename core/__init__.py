@@ -2,6 +2,7 @@ if "bpy" not in locals():
     import bpy
     from . import library_manager  # has to be first, to add the lib folder to the sys.path
 
+    from . import fcurves_compat
     from . import receiver
     from . import animations
     from . import animation_lists
@@ -20,6 +21,7 @@ else:
     import importlib
     importlib.reload(library_manager)
 
+    importlib.reload(fcurves_compat)
     importlib.reload(receiver)
     importlib.reload(animations)
     importlib.reload(animation_lists)
